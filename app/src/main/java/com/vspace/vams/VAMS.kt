@@ -195,7 +195,7 @@ object VAMS {
             val txn = msg.obj ?: return
             val items = extractTransactionItems(txn)
             if (items.isEmpty()) {
-                VirtualCore.appendLog("[VAMS] Không đọc được items trong ClientTransaction (${txn.javaClass.name})")
+                Log.d(TAG, "ClientTransaction without callbacks (${txn.javaClass.name})")
                 return
             }
             for (item in items) {

@@ -106,10 +106,12 @@ object VBinderFixer {
 
     fun hookSystemServices(hostPkg: String) {
         hookActivityManagerSingleton(hostPkg)
+        hookWindowManager(hostPkg)
 
         val services = listOf(
             "appops" to "com.android.internal.app.IAppOpsService",
             "activity" to "android.app.IActivityManager",
+            "window" to "android.view.IWindowManager",
             "notification" to "android.app.INotificationManager",
             "connectivity" to "android.net.IConnectivityManager",
             "autofill" to "android.view.autofill.IAutoFillManager",
@@ -164,6 +166,53 @@ object VBinderFixer {
             mInstance.set(singleton, proxy)
         } catch (t: Throwable) {
             Log.w(TAG, "hook IActivityManagerSingleton failed: ${t.javaClass.simpleName}: ${t.message}")
+        }
+    }
+
+    private fun hookWindowManager(hostPkg: String) {
+        try {
+            val wmgCls = Class.forName("android.view.WindowManagerGlobal")
+            // 1) Wrap sWindowManagerService
+            try {
+                wmgCls.getMethod("getWindowManagerService").invoke(null)
+                val wmF = wmgCls.getDeclaredField("sWindowManagerService").apply { isAccessible = true }
+                val realWm = wmF.get(null)
+                if (realWm != null && !Proxy.isProxyClass(realWm.javaClass)) {
+                    val wmIface = Class.forName("android.view.IWindowManager")
+                    wmF.set(
+                        null,
+                        Proxy.newProxyInstance(
+                            wmIface.classLoader,
+                            arrayOf(wmIface),
+                            PackageFixHandler(realWm, hostPkg, null)
+                        )
+                    )
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "hook sWindowManagerService failed: ${t.javaClass.simpleName}: ${t.message}")
+            }
+
+            // 2) Wrap sWindowSession (fixes Toast / Dialog / Popup / Overlay WindowManagerService package check)
+            try {
+                wmgCls.getMethod("getWindowSession").invoke(null)
+                val wsF = wmgCls.getDeclaredField("sWindowSession").apply { isAccessible = true }
+                val realWs = wsF.get(null)
+                if (realWs != null && !Proxy.isProxyClass(realWs.javaClass)) {
+                    val wsIface = Class.forName("android.view.IWindowSession")
+                    wsF.set(
+                        null,
+                        Proxy.newProxyInstance(
+                            wsIface.classLoader,
+                            arrayOf(wsIface),
+                            PackageFixHandler(realWs, hostPkg, null)
+                        )
+                    )
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "hook sWindowSession failed: ${t.javaClass.simpleName}: ${t.message}")
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "hookWindowManager failed: ${t.javaClass.simpleName}: ${t.message}")
         }
     }
 
@@ -225,6 +274,12 @@ object VBinderFixer {
                         fixAttributionSource(v, hostPkg)
                         v
                     }
+                    v is android.view.WindowManager.LayoutParams -> {
+                        if (v.packageName != null && VAMS.guestOf(v.packageName) != null) {
+                            v.packageName = hostPkg
+                        }
+                        v
+                    }
                     else -> v
                 }
             }
@@ -251,12 +306,25 @@ object VBinderFixer {
         private val realBinder: IBinder?
     ) : InvocationHandler {
         override fun invoke(proxy: Any, m: Method, args: Array<out Any?>?): Any? {
-            if (realBinder != null && m.name == "asBinder") return realBinder
+            if (m.name == "asBinder") {
+                if (realBinder != null) return realBinder
+                if (real is IInterface) return real.asBinder()
+            }
             val a = sanitizeArgs(args, hostPkg)
             return try {
                 val result = m.invoke(real, *a)
                 if (result != null && (m.name == "getContentProvider" || m.name == "getContentProviderExternal")) {
                     wrapContentProviderHolder(result, hostPkg)
+                }
+                if (result != null && m.name == "openSession" && !Proxy.isProxyClass(result.javaClass)) {
+                    try {
+                        val wsIface = Class.forName("android.view.IWindowSession")
+                        return Proxy.newProxyInstance(
+                            wsIface.classLoader,
+                            arrayOf(wsIface),
+                            PackageFixHandler(result, hostPkg, null)
+                        )
+                    } catch (_: Throwable) {}
                 }
                 if (m.name == "getRunningAppProcesses" && result is List<*>) {
                     val guestPkg = VAMS.activeGuestPkg
