@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.vspace.core.AppDownloader
+import com.vspace.core.AppUpdater
 import com.vspace.core.GuestInstaller
 import com.vspace.core.InstalledApp
 import com.vspace.core.Instance
@@ -217,6 +218,81 @@ class MainActivity : ComponentActivity() {
                 Column(Modifier.padding(12.dp)) {
                     Text("Automation token", style = MaterialTheme.typography.labelMedium)
                     Text(token, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+
+            var updating by remember { mutableStateOf(false) }
+            var updateProgress by remember { mutableFloatStateOf(-1f) }
+            var updateInfo by remember { mutableStateOf("") }
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Cập nhật từ GitHub", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                "${AppUpdater.REPO_OWNER}/${AppUpdater.REPO_NAME}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Button(
+                            enabled = !updating,
+                            onClick = {
+                                updating = true
+                                updateProgress = -1f
+                                updateInfo = "Đang kiểm tra bản mới trên GitHub..."
+                                io.execute {
+                                    try {
+                                        val commit = AppUpdater.fetchLatestCommit()
+                                        runOnUiThread {
+                                            updateInfo = "Đang tải ${commit.shortSha}: ${commit.message}"
+                                        }
+                                        val apk = AppUpdater.downloadUpdateApk(this@MainActivity) { done, total ->
+                                            val mbDone = done / (1024f * 1024f)
+                                            runOnUiThread {
+                                                if (total > 0) {
+                                                    updateProgress = done.toFloat() / total.toFloat()
+                                                    updateInfo = "Tải ${commit.shortSha}: %.1f / %.1f MB".format(
+                                                        mbDone, total / (1024f * 1024f)
+                                                    )
+                                                } else {
+                                                    updateProgress = -1f
+                                                    updateInfo = "Tải ${commit.shortSha}: %.1f MB".format(mbDone)
+                                                }
+                                            }
+                                        }
+                                        runOnUiThread {
+                                            updating = false
+                                            val launched = AppUpdater.launchInstaller(this@MainActivity, apk)
+                                            updateInfo = if (launched) {
+                                                "Đã tải xong ${commit.shortSha}, mở trình cài đặt..."
+                                            } else {
+                                                "Hãy bật quyền 'Cài đặt ứng dụng không rõ nguồn gốc' rồi bấm Cập nhật lại."
+                                            }
+                                        }
+                                    } catch (t: Throwable) {
+                                        runOnUiThread {
+                                            updating = false
+                                            updateInfo = "Lỗi cập nhật: ${t.message ?: t.toString()}"
+                                        }
+                                    }
+                                }
+                            }
+                        ) { Text(if (updating) "Đang tải..." else "Cập nhật") }
+                    }
+                    if (updating) {
+                        if (updateProgress >= 0f) {
+                            LinearProgressIndicator(progress = { updateProgress }, modifier = Modifier.fillMaxWidth())
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    if (updateInfo.isNotEmpty()) {
+                        Text(updateInfo, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
 

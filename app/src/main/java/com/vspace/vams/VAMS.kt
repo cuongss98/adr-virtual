@@ -142,7 +142,16 @@ object VAMS {
                 }
             }
             try { return m.invoke(real, *a) }
-            catch (e: InvocationTargetException) { throw e.targetException }
+            catch (e: InvocationTargetException) {
+                val target = e.targetException
+                if (target is SecurityException &&
+                    (m.name == "registerScreenCaptureObserver" || m.name == "unregisterScreenCaptureObserver")
+                ) {
+                    Log.w(TAG, "ignored ${m.name} SecurityException: ${target.message}")
+                    return null
+                }
+                throw target
+            }
         }
     }
 
