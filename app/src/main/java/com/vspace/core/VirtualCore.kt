@@ -80,7 +80,10 @@ class VirtualCore : Application() {
         runStep("VAMS.install") { VAMS.install(base, slot) }
         runStep("VAMS.hookInstrumentation") { VAMS.hookInstrumentation() }
         runStep("VPackageManager.install") { VPackageManager.install(base) }
-        runStep("VBinderFixer") { com.vspace.vams.VBinderFixer.hookSystemServices(packageName) }
+        runStep("VBinderFixer") {
+            com.vspace.vams.VBinderFixer.hookSystemServices(packageName)
+            com.vspace.vams.VBinderFixer.hookSettingsProviders(base, packageName)
+        }
 
         // 2) WebView cô lập (phải trước khi tạo WebView đầu tiên)
         runStep("WebView.suffix") {

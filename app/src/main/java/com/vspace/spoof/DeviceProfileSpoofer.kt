@@ -88,7 +88,8 @@ object DeviceProfileSpoofer {
                         val v = name?.let { overrides[it] }
                         if (v != null) return Bundle().apply { putString("value", v) }
                     }
-                    try { return m.invoke(real, *(args ?: emptyArray())) }
+                    val sanitized = com.vspace.vams.VBinderFixer.sanitizeArgs(args, ctx.packageName)
+                    try { return m.invoke(real, *sanitized) }
                     catch (e: java.lang.reflect.InvocationTargetException) { throw e.targetException }
                 }
             })

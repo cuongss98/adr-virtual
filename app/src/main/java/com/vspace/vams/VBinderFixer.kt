@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.os.Build
 import android.os.IBinder
 import android.os.IInterface
+import android.provider.Settings
 import android.util.Log
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.InvocationTargetException
@@ -43,6 +44,20 @@ object VBinderFixer {
                     fixAttributionSource(attr, hostPkg)
                 } catch (_: Throwable) {}
             }
+
+            try {
+                val resolver = cur.javaClass.getDeclaredField("mContentResolver").apply {
+                    isAccessible = true
+                }.get(cur)
+                if (resolver != null) {
+                    val pkgF = Class.forName("android.content.ContentResolver")
+                        .getDeclaredField("mPackageName").apply { isAccessible = true }
+                    val pkg = pkgF.get(resolver) as? String
+                    if (pkg != null && VAMS.guestOf(pkg) != null) {
+                        pkgF.set(resolver, hostPkg)
+                    }
+                }
+            } catch (_: Throwable) {}
         }
 
         val appCtx = try { ctx.applicationContext } catch (_: Throwable) { null }
@@ -170,6 +185,64 @@ object VBinderFixer {
         cache[name] = ProxyBinder(realBinder, proxy)
     }
 
+    fun hookSettingsProviders(ctx: Context, hostPkg: String) {
+        val entries: List<Pair<Class<*>, () -> Unit>> = listOf(
+            Settings.System::class.java to { Settings.System.getString(ctx.contentResolver, "__probe") },
+            Settings.Global::class.java to { Settings.Global.getString(ctx.contentResolver, "__probe") },
+            Settings.Secure::class.java to { Settings.Secure.getString(ctx.contentResolver, "__probe") }
+        )
+        for ((cls, probe) in entries) {
+            try {
+                probe()
+                val cacheF = cls.getDeclaredField("sNameValueCache").apply { isAccessible = true }
+                val cache = cacheF.get(null) ?: continue
+                val holderF = cache.javaClass.getDeclaredField("mProviderHolder").apply { isAccessible = true }
+                val holder = holderF.get(cache) ?: continue
+                val providerF = holder.javaClass.getDeclaredField("mContentProvider").apply { isAccessible = true }
+                val real = providerF.get(holder) ?: continue
+                if (Proxy.isProxyClass(real.javaClass)) continue
+                val iface = Class.forName("android.content.IContentProvider")
+                val proxy = Proxy.newProxyInstance(
+                    iface.classLoader,
+                    arrayOf(iface),
+                    PackageFixHandler(real, hostPkg, null)
+                )
+                providerF.set(holder, proxy)
+            } catch (t: Throwable) {
+                Log.w(TAG, "hook settings provider ${cls.simpleName} failed: ${t.javaClass.simpleName}: ${t.message}")
+            }
+        }
+    }
+
+    fun sanitizeArgs(args: Array<out Any?>?, hostPkg: String): Array<Any?> =
+        arrayOfNulls<Any?>(args?.size ?: 0).also { out ->
+            args?.forEachIndexed { idx, v ->
+                out[idx] = when {
+                    v is String && VAMS.guestOf(v) != null -> hostPkg
+                    v != null && v.javaClass.name == "android.content.AttributionSource" -> {
+                        fixAttributionSource(v, hostPkg)
+                        v
+                    }
+                    else -> v
+                }
+            }
+        }
+
+    private fun wrapContentProviderHolder(holder: Any, hostPkg: String) {
+        try {
+            val providerF = holder.javaClass.getDeclaredField("provider").apply { isAccessible = true }
+            val realProvider = providerF.get(holder) ?: return
+            if (Proxy.isProxyClass(realProvider.javaClass)) return
+            val iface = Class.forName("android.content.IContentProvider")
+            val proxy = Proxy.newProxyInstance(
+                iface.classLoader,
+                arrayOf(iface),
+                PackageFixHandler(realProvider, hostPkg, null)
+            )
+            providerF.set(holder, proxy)
+        } catch (_: Throwable) {}
+    }
+
     private class PackageFixHandler(
         private val real: Any,
         private val hostPkg: String,
@@ -177,20 +250,13 @@ object VBinderFixer {
     ) : InvocationHandler {
         override fun invoke(proxy: Any, m: Method, args: Array<out Any?>?): Any? {
             if (realBinder != null && m.name == "asBinder") return realBinder
-            val a: Array<Any?> = arrayOfNulls<Any?>(args?.size ?: 0).also { out ->
-                args?.forEachIndexed { idx, v ->
-                    out[idx] = when {
-                        v is String && VAMS.guestOf(v) != null -> hostPkg
-                        v != null && v.javaClass.name == "android.content.AttributionSource" -> {
-                            fixAttributionSource(v, hostPkg)
-                            v
-                        }
-                        else -> v
-                    }
-                }
-            }
+            val a = sanitizeArgs(args, hostPkg)
             return try {
-                m.invoke(real, *a)
+                val result = m.invoke(real, *a)
+                if (result != null && (m.name == "getContentProvider" || m.name == "getContentProviderExternal")) {
+                    wrapContentProviderHolder(result, hostPkg)
+                }
+                result
             } catch (e: InvocationTargetException) {
                 throw e.targetException
             }

@@ -1,7 +1,11 @@
 package com.vspace.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -181,10 +185,17 @@ class MainActivity : ComponentActivity() {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Log crash gần nhất (:pN)", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onErrorContainer)
-                            TextButton(onClick = {
-                                VirtualCore.crashFile(this@MainActivity).delete()
-                                crashText = ""
-                            }) { Text("Xoá") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(onClick = {
+                                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("VirtualSpace Crash Log", crashText))
+                                    Toast.makeText(this@MainActivity, "Đã copy log vào bộ nhớ tạm", Toast.LENGTH_SHORT).show()
+                                }) { Text("Copy") }
+                                TextButton(onClick = {
+                                    VirtualCore.crashFile(this@MainActivity).delete()
+                                    crashText = ""
+                                }) { Text("Xoá") }
+                            }
                         }
                         Box(
                             Modifier
