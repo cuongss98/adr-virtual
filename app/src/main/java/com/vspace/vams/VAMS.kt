@@ -71,11 +71,22 @@ object VAMS {
         host.startActivity(wrap(target, userId, freeSlot).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
+    private fun resolveTargetActivity(pkg: String, className: String): String {
+        try {
+            val ai = host.packageManager.getActivityInfo(ComponentName(pkg, className), 0)
+            if (!ai.targetActivity.isNullOrBlank()) return ai.targetActivity
+        } catch (_: Throwable) {}
+        return className
+    }
+
     private fun resolveLauncher(apk: String, pkg: String): String? {
         // 1) Nếu app đang được cài trên máy thật (nhân bản), lấy đúng LAUNCHER activity từ hệ thống
+        //    (và giải mã <activity-alias> sang targetActivity thật)
         try {
-            val sysLaunch = host.packageManager.getLaunchIntentForPackage(pkg)?.component?.className
-            if (!sysLaunch.isNullOrBlank()) return sysLaunch
+            val cn = host.packageManager.getLaunchIntentForPackage(pkg)?.component
+            if (cn != null && cn.className.isNotBlank()) {
+                return resolveTargetActivity(cn.packageName, cn.className)
+            }
         } catch (_: Throwable) {}
 
         // 2) Dự phòng: dò trong archive APK
@@ -188,7 +199,9 @@ object VAMS {
                 }
                 val aiF = cls.getDeclaredField("mInfo").apply { isAccessible = true }
                 val stubInfo = aiF.get(item) as ActivityInfo
-                val guestInfo = buildGuestActivityInfo(g, target.component!!.className, stubInfo)
+                val resolvedClass = resolveTargetActivity(g.pkg, target.component!!.className)
+                val guestInfo = buildGuestActivityInfo(g, resolvedClass, stubInfo)
+                target.component = ComponentName(g.pkg, guestInfo.name)
                 intentF.set(item, target)
                 aiF.set(item, guestInfo)
                 VirtualCore.appendLog("[VAMS] Restored -> ${target.component?.flattenToShortString()}")
@@ -202,7 +215,10 @@ object VAMS {
 
     private fun buildGuestActivityInfo(g: Guest, className: String, stub: ActivityInfo): ActivityInfo {
         val parsed = host.packageManager.getPackageArchiveInfo(g.apkPath, PackageManager.GET_ACTIVITIES)!!
-        val real = parsed.activities!!.firstOrNull { it.name == className }
+        val acts = parsed.activities ?: error("APK không có danh sách Activity: ${g.apkPath}")
+        val real = acts.firstOrNull { it.name == className }
+            ?: acts.firstOrNull { it.exported }
+            ?: acts.firstOrNull()
             ?: error("Không thấy Activity $className trong ${g.apkPath}")
         real.applicationInfo.apply {
             sourceDir = g.apkPath

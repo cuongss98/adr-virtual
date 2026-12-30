@@ -60,9 +60,10 @@ object VPackageManager {
         ai.processName = ai.processName ?: g.pkg
         // GET_SIGNING_CERTIFICATES từ archive: signingInfo có sẵn (API 28+). Gán lại signatures cũ cho app đọc cách cũ.
         pi.signatures = pi.signingInfo?.apkContentsSigners
-        for (arr in listOf(pi.activities, pi.services, pi.receivers, pi.providers)) {
-            arr?.forEach { it.applicationInfo = ai }
-        }
+        pi.activities?.forEach { it.applicationInfo = ai }
+        pi.services?.forEach { it.applicationInfo = ai }
+        pi.receivers?.forEach { it.applicationInfo = ai }
+        pi.providers?.forEach { it.applicationInfo = ai }
     }
 
     private class Handler(val real: Any?) : InvocationHandler {
@@ -84,7 +85,7 @@ object VPackageManager {
                                 "getReceiverInfo" -> pi.receivers?.asList()
                                 else -> pi.providers?.asList()
                             }
-                            return list?.firstOrNull { it.name == cn.className }
+                            list?.firstOrNull { it.name == cn.className }?.let { return it }
                         }
                     }
                     "checkSignatures" -> { // so sánh chữ ký giữa 2 package guest <-> guest/host
