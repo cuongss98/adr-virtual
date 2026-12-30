@@ -265,93 +265,187 @@ object VBinderFixer {
         }
     }
 
+    private val mtkLogged = HashSet<String>()
+
+    private fun logMtkOnce(msg: String) {
+        if (mtkLogged.add(msg)) {
+            Log.d(TAG, msg)
+            com.vspace.core.VirtualCore.appendLog(msg)
+        }
+    }
+
+    private fun isMtkDisableBool(name: String): Boolean =
+        name.contains("enable", ignoreCase = true) ||
+            name.contains("support", ignoreCase = true) ||
+            name.contains("opt", ignoreCase = true) ||
+            name.contains("cache", ignoreCase = true) ||
+            name.contains("open", ignoreCase = true) ||
+            name.contains("switch", ignoreCase = true)
+
     fun fixMtkResources(res: Resources?, hostPkg: String) {
-        // 1) Tắt cờ tối ưu hoá drawable cache của MediaTek (nếu có) và gán package mặc định cho field String null
-        for (clsName in listOf("com.mediatek.res.AsyncDrawableCache", "com.mediatek.res.ResOptExtImpl")) {
+        // 1) Patch static fields on MediaTek & ResourcesImpl classes
+        val staticTargets = listOf(
+            "com.mediatek.res.AsyncDrawableCache",
+            "com.mediatek.res.ResOptExtImpl",
+            "com.mediatek.res.ResOptExt"
+        )
+        for (clsName in staticTargets) {
             try {
                 val cls = Class.forName(clsName)
+                val summary = ArrayList<String>()
                 for (f in cls.declaredFields) {
                     if (!Modifier.isStatic(f.modifiers)) continue
                     try {
                         f.isAccessible = true
+                        val v = f.get(null)
                         val isBool = f.type == Boolean::class.javaPrimitiveType || f.type == java.lang.Boolean::class.java
-                        if (isBool && (f.name.contains("enable", ignoreCase = true) ||
-                                f.name.contains("support", ignoreCase = true) ||
-                                f.name.contains("opt", ignoreCase = true))
-                        ) {
+                        val valDesc = when {
+                            isBool -> v.toString()
+                            v == null -> "null"
+                            v is String -> "\"$v\""
+                            else -> v.javaClass.simpleName
+                        }
+                        summary.add("${f.name}:${f.type.simpleName}=$valDesc")
+                        if (isBool && isMtkDisableBool(f.name)) {
                             f.set(null, false)
-                        } else if (f.type == String::class.java && f.get(null) == null) {
+                        } else if (f.type == String::class.java && v == null) {
                             f.set(null, hostPkg)
+                        } else if (v != null && v.javaClass.name.startsWith("com.mediatek.")) {
+                            patchMtkObjectFields(v, hostPkg, 0)
+                        }
+                    } catch (_: Throwable) {}
+                }
+                if (summary.isNotEmpty()) {
+                    logMtkOnce("[MTK] static $clsName: ${summary.joinToString(", ")}")
+                }
+            } catch (_: Throwable) {}
+        }
+
+        for (resClsName in listOf("android.content.res.ResourcesImpl", "android.content.res.MiuiResourcesImpl")) {
+            try {
+                val cls = Class.forName(resClsName)
+                for (f in cls.declaredFields) {
+                    if (!Modifier.isStatic(f.modifiers)) continue
+                    try {
+                        f.isAccessible = true
+                        val cur = f.get(null)
+                        if (f.type.name.startsWith("com.mediatek.") ||
+                            f.name.contains("ResOpt", ignoreCase = true) ||
+                            f.name.contains("Mtk", ignoreCase = true) ||
+                            (f.name.contains("Ext", ignoreCase = true) && cur != null && cur.javaClass.name.startsWith("com.mediatek."))
+                        ) {
+                            logMtkOnce("[MTK] field ${cls.simpleName}.${f.name} (${f.type.name}) = ${cur?.javaClass?.name}")
+                            if (cur != null) {
+                                tryReplaceWithNoop(f, null, cur, f.name)
+                                patchMtkObjectFields(cur, hostPkg, 0)
+                            }
                         }
                     } catch (_: Throwable) {}
                 }
             } catch (_: Throwable) {}
         }
 
-        // 2) Patch mResourcesImpl trên Resources hiện tại
-        if (res == null) return
+        // 2) Collect all ResourcesImpl instances (current res + ResourcesManager.mResourceImpls)
+        val impls = LinkedHashSet<Any>()
+        if (res != null) {
+            findFieldValue(res, Resources::class.java, "mResourcesImpl")?.let { impls.add(it) }
+        }
         try {
-            val impl = findFieldValue(res, Resources::class.java, "mResourcesImpl") ?: return
+            val rmCls = Class.forName("android.app.ResourcesManager")
+            val rm = rmCls.getMethod("getInstance").invoke(null)
+            if (rm != null) {
+                val map = findFieldValue(rm, rmCls, "mResourceImpls") as? Map<*, *>
+                map?.values?.forEach { ref ->
+                    val obj = if (ref is java.lang.ref.WeakReference<*>) ref.get() else ref
+                    if (obj != null) impls.add(obj)
+                }
+            }
+        } catch (_: Throwable) {}
+
+        // 3) Patch every ResourcesImpl instance
+        for (impl in impls) {
+            patchResourcesImpl(impl, hostPkg)
+        }
+    }
+
+    private fun patchResourcesImpl(impl: Any, hostPkg: String) {
+        try {
             var c: Class<*>? = impl.javaClass
             while (c != null && c != Any::class.java) {
                 for (f in c.declaredFields) {
-                    val isResOptExt = f.name.contains("ResOptExt", ignoreCase = true) ||
-                        f.type.name.contains("ResOptExt", ignoreCase = true)
-                    val isAsyncCache = f.type.name.contains("AsyncDrawableCache", ignoreCase = true)
-                    if (!isResOptExt && !isAsyncCache) continue
-
                     try {
                         f.isAccessible = true
                         val target = if (Modifier.isStatic(f.modifiers)) null else impl
-                        val cur = f.get(target) ?: continue
-
-                        if (isResOptExt) {
-                            var replaced = false
-                            if (f.type.isInterface) {
-                                val noop = Proxy.newProxyInstance(
-                                    f.type.classLoader,
-                                    arrayOf(f.type)
-                                ) { _, m, _ ->
-                                    when (m.returnType) {
-                                        Boolean::class.javaPrimitiveType -> false
-                                        Int::class.javaPrimitiveType -> 0
-                                        Long::class.javaPrimitiveType -> 0L
-                                        Float::class.javaPrimitiveType -> 0f
-                                        Double::class.javaPrimitiveType -> 0.0
-                                        Short::class.javaPrimitiveType -> 0.toShort()
-                                        Byte::class.javaPrimitiveType -> 0.toByte()
-                                        Char::class.javaPrimitiveType -> '\u0000'
-                                        else -> null
-                                    }
-                                }
-                                f.set(target, noop)
-                                replaced = true
-                            } else {
-                                val sup = cur.javaClass.superclass
-                                if (sup != null && sup != Any::class.java) {
-                                    try {
-                                        val noop = sup.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
-                                        f.set(target, noop)
-                                        replaced = true
-                                    } catch (_: Throwable) {}
-                                }
-                            }
-                            if (!replaced) {
-                                patchMtkObjectFields(cur, hostPkg)
-                            } else {
-                                // Vẫn phòng hờ patch trường hợp object cũ còn được tham chiếu nơi khác
-                                patchMtkObjectFields(cur, hostPkg)
-                            }
-                        } else if (isAsyncCache) {
-                            patchMtkObjectFields(cur, hostPkg)
+                        if (f.type == String::class.java &&
+                            (f.name.contains("pkg", ignoreCase = true) || f.name.contains("package", ignoreCase = true)) &&
+                            f.get(target) == null
+                        ) {
+                            f.set(target, hostPkg)
+                            continue
                         }
+                        val cur = f.get(target)
+                        val match = f.type.name.startsWith("com.mediatek.") ||
+                            f.name.contains("ResOpt", ignoreCase = true) ||
+                            f.name.contains("Mtk", ignoreCase = true) ||
+                            (f.name.contains("Ext", ignoreCase = true) && cur != null && cur.javaClass.name.startsWith("com.mediatek."))
+                        if (!match) continue
+
+                        logMtkOnce("[MTK] field ${c.simpleName}.${f.name} (${f.type.name}) = ${cur?.javaClass?.name}")
+                        if (cur == null) continue
+
+                        tryReplaceWithNoop(f, target, cur, f.name)
+                        patchMtkObjectFields(cur, hostPkg, 0)
                     } catch (_: Throwable) {}
                 }
                 c = c.superclass
             }
         } catch (t: Throwable) {
-            Log.w(TAG, "fixMtkResources failed: ${t.javaClass.simpleName}: ${t.message}")
+            Log.w(TAG, "patchResourcesImpl failed: ${t.javaClass.simpleName}: ${t.message}")
         }
+    }
+
+    private fun tryReplaceWithNoop(f: java.lang.reflect.Field, target: Any?, cur: Any, fieldName: String): Boolean {
+        try {
+            if (f.type.isInterface) {
+                val noop = Proxy.newProxyInstance(
+                    f.type.classLoader,
+                    arrayOf(f.type)
+                ) { _, m, _ ->
+                    when (m.returnType) {
+                        Boolean::class.javaPrimitiveType -> false
+                        Int::class.javaPrimitiveType -> 0
+                        Long::class.javaPrimitiveType -> 0L
+                        Float::class.javaPrimitiveType -> 0f
+                        Double::class.javaPrimitiveType -> 0.0
+                        Short::class.javaPrimitiveType -> 0.toShort()
+                        Byte::class.javaPrimitiveType -> 0.toByte()
+                        Char::class.javaPrimitiveType -> '\u0000'
+                        else -> null
+                    }
+                }
+                f.set(target, noop)
+                logMtkOnce("[MTK] replaced $fieldName -> ${noop.javaClass.name}")
+                return true
+            }
+            if (f.type != cur.javaClass && !Modifier.isAbstract(f.type.modifiers)) {
+                try {
+                    val noop = f.type.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+                    f.set(target, noop)
+                    logMtkOnce("[MTK] replaced $fieldName -> ${noop.javaClass.name}")
+                    return true
+                } catch (_: Throwable) {}
+            }
+            val sup = cur.javaClass.superclass
+            if (sup != null && sup != Any::class.java && !Modifier.isAbstract(sup.modifiers)) {
+                try {
+                    val noop = sup.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+                    f.set(target, noop)
+                    logMtkOnce("[MTK] replaced $fieldName -> ${noop.javaClass.name}")
+                    return true
+                } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {}
+        return false
     }
 
     private fun findFieldValue(obj: Any, stopAt: Class<*>, fieldName: String): Any? {
@@ -367,7 +461,8 @@ object VBinderFixer {
         return null
     }
 
-    private fun patchMtkObjectFields(obj: Any, hostPkg: String) {
+    private fun patchMtkObjectFields(obj: Any, hostPkg: String, depth: Int) {
+        if (depth > 3) return
         var c: Class<*>? = obj.javaClass
         while (c != null && c != Any::class.java) {
             for (f in c.declaredFields) {
@@ -375,12 +470,13 @@ object VBinderFixer {
                 try {
                     f.isAccessible = true
                     val isBool = f.type == Boolean::class.javaPrimitiveType || f.type == java.lang.Boolean::class.java
-                    if (isBool && (f.name.contains("enable", ignoreCase = true) ||
-                            f.name.contains("support", ignoreCase = true))
-                    ) {
+                    val v = f.get(obj)
+                    if (isBool && isMtkDisableBool(f.name)) {
                         f.set(obj, false)
-                    } else if (f.type == String::class.java && f.get(obj) == null) {
+                    } else if (f.type == String::class.java && v == null) {
                         f.set(obj, hostPkg)
+                    } else if (v != null && v.javaClass.name.startsWith("com.mediatek.")) {
+                        patchMtkObjectFields(v, hostPkg, depth + 1)
                     }
                 } catch (_: Throwable) {}
             }
