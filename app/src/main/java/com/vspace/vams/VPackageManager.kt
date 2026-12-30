@@ -54,6 +54,9 @@ object VPackageManager {
     private fun fix(pi: PackageInfo, g: VAMS.Guest) {
         val ai = pi.applicationInfo ?: return
         ai.sourceDir = g.apkPath; ai.publicSourceDir = g.apkPath
+        val splits = com.vspace.core.GuestInstaller.splitPathsFor(g.apkPath)
+        ai.splitSourceDirs = splits
+        ai.splitPublicSourceDirs = splits
         ai.nativeLibraryDir = File(g.apkPath).parent + "/lib"
         ai.dataDir = "${host.applicationInfo.dataDir}/virtual/user_${g.userId}/${g.pkg}"
         ai.uid = Process.myUid()

@@ -28,6 +28,23 @@ class VirtualCore : Application() {
         fun appendLog(msg: String) {
             lastInitLog = if (lastInitLog.isEmpty()) msg else "$lastInitLog\n$msg"
         }
+
+        fun crashFile(ctx: Context): java.io.File =
+            java.io.File(ctx.dataDir, "virtual/last_crash.txt")
+
+        fun recordCrash(ctx: Context, tag: String, t: Throwable) {
+            try {
+                val f = crashFile(ctx)
+                f.parentFile?.mkdirs()
+                val body = buildString {
+                    appendLine("=== CRASH: $tag (${android.app.Application.getProcessName()}) ===")
+                    appendLine(Log.getStackTraceString(t))
+                    appendLine("--- Init log ---")
+                    appendLine(lastInitLog)
+                }
+                f.writeText(body)
+            } catch (_: Throwable) {}
+        }
     }
 
     override fun attachBaseContext(base: Context) {
@@ -38,6 +55,11 @@ class VirtualCore : Application() {
 
         val proc = Application.getProcessName()
         val slot = Regex(":p(\\d+)$").find(proc)?.groupValues?.get(1)?.toIntOrNull() ?: return
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            recordCrash(base, "Uncaught[${thread.name}]", throwable)
+            prevHandler?.uncaughtException(thread, throwable)
+        }
         val inst = registry.get(slot)
         if (inst == null) {
             appendLog("Không tìm thấy cấu hình instance cho slot p$slot")

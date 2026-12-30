@@ -223,6 +223,9 @@ object VAMS {
         real.applicationInfo.apply {
             sourceDir = g.apkPath
             publicSourceDir = g.apkPath
+            val splits = com.vspace.core.GuestInstaller.splitPathsFor(g.apkPath)
+            splitSourceDirs = splits
+            splitPublicSourceDirs = splits
             uid = stub.applicationInfo.uid
             nativeLibraryDir = File(g.apkPath).parent + "/lib"
             dataDir = "${host.applicationInfo.dataDir}/virtual/user_${g.userId}/${g.pkg}"
@@ -241,7 +244,17 @@ object VAMS {
     private class GuestInstrumentation(val base: android.app.Instrumentation) : android.app.Instrumentation() {
         override fun newActivity(cl: ClassLoader, className: String, intent: Intent): Activity {
             Log.d(TAG, "newActivity $className loader=${cl.javaClass.simpleName}")
-            return base.newActivity(cl, className, intent)
+            return try {
+                base.newActivity(cl, className, intent)
+            } catch (t: Throwable) {
+                VirtualCore.recordCrash(host, "newActivity($className)", t)
+                throw t
+            }
+        }
+
+        override fun onException(obj: Any?, e: Throwable): Boolean {
+            VirtualCore.recordCrash(host, "onException(${obj?.javaClass?.name})", e)
+            return super.onException(obj, e)
         }
     }
 }

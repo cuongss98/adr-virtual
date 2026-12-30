@@ -12,8 +12,10 @@ data class InstalledApp(
     val label: String,
     val pkg: String,
     val sourceDir: String,
-    val hasSplits: Boolean
-)
+    val splitSourceDirs: Array<String>?
+) {
+    val hasSplits: Boolean get() = !splitSourceDirs.isNullOrEmpty()
+}
 
 object AppDownloader {
     private const val CONNECT_TIMEOUT_MS = 15_000
@@ -110,7 +112,7 @@ object AppDownloader {
                     label = pm.getApplicationLabel(ai).toString(),
                     pkg = ai.packageName,
                     sourceDir = ai.sourceDir,
-                    hasSplits = !ai.splitSourceDirs.isNullOrEmpty()
+                    splitSourceDirs = ai.splitSourceDirs
                 )
             }
             .sortedBy { it.label.lowercase() }

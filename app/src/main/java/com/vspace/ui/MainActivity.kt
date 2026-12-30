@@ -28,10 +28,16 @@ import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity() {
     private val io = Executors.newSingleThreadExecutor()
+    private val crashTick = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent { MaterialTheme { MainScreen() } }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        crashTick.intValue++
     }
 
     override fun onDestroy() {
@@ -119,11 +125,14 @@ class MainActivity : ComponentActivity() {
                         setInfo("Đang nhân bản ${app.label}...")
                         io.execute {
                             try {
-                                val (pkg, apk) = GuestInstaller.installFile(this@MainActivity, File(app.sourceDir))
+                                val (pkg, apk) = GuestInstaller.installInstalledApp(
+                                    this@MainActivity, app.sourceDir, app.splitSourceDirs
+                                )
                                 val inst = registerInstance(pkg, apk)
                                 runOnUiThread {
                                     instances = VirtualCore.registry.all()
-                                    val note = if (app.hasSplits) " (cảnh báo: app có split APK)" else ""
+                                    val splitCount = app.splitSourceDirs?.size ?: 0
+                                    val note = if (splitCount > 0) " (đã chép $splitCount split APK)" else ""
                                     setInfo("Đã nhân bản ${app.label} vào p${inst.slot}$note")
                                     tab = 0
                                 }
@@ -155,7 +164,35 @@ class MainActivity : ComponentActivity() {
         onPickApk: () -> Unit
     ) {
         val token = remember { com.vspace.automation.AutomationReceiver.token(this@MainActivity) }
+        val tick = crashTick.intValue
+        var crashText by remember(tick) {
+            mutableStateOf(
+                VirtualCore.crashFile(this@MainActivity).let { if (it.exists()) it.readText() else "" }
+            )
+        }
         Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (crashText.isNotEmpty()) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                ) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Log crash gần nhất (:pN)", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onErrorContainer)
+                            TextButton(onClick = {
+                                VirtualCore.crashFile(this@MainActivity).delete()
+                                crashText = ""
+                            }) { Text("Xoá") }
+                        }
+                        Text(
+                            crashText.take(1500),
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {
                     Text("Automation token", style = MaterialTheme.typography.labelMedium)
