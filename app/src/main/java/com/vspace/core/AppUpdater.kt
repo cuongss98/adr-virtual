@@ -20,18 +20,39 @@ object AppUpdater {
     const val REPO_OWNER = "cuongss98"
     const val REPO_NAME = "adr-virtual"
     const val BRANCH = "main"
-    const val APK_URL = "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$BRANCH/dist/virtualspace-debug.apk"
+    private const val APK_PATH = "dist/virtualspace-debug.apk"
+    const val APK_URL = "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$BRANCH/$APK_PATH"
+    private const val CONTENTS_API = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/contents/$APK_PATH?ref=$BRANCH"
     private const val COMMIT_API = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/commits/$BRANCH"
+    private const val PREFS = "vspace_updater"
+    private const val KEY_TOKEN = "github_token"
 
-    fun fetchLatestCommit(): CommitInfo {
+    fun getToken(ctx: Context): String =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_TOKEN, "").orEmpty().trim()
+
+    fun saveToken(ctx: Context, token: String) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_TOKEN, token.trim())
+            .apply()
+    }
+
+    fun fetchLatestCommit(ctx: Context): CommitInfo {
+        val token = getToken(ctx)
         val conn = (URL(COMMIT_API).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 15_000
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("User-Agent", "VirtualSpace/1.0")
+            if (token.isNotEmpty()) setRequestProperty("Authorization", "Bearer $token")
         }
         try {
             val code = conn.responseCode
+            if (code == 404) {
+                error("HTTP 404: Repo đang Private hoặc sai nhánh. Chuyển repo sang Public hoặc nhập GitHub Token (read-only) rồi thử lại.")
+            }
+            if (code == 401 || code == 403) {
+                error("HTTP $code: GitHub Token không hợp lệ hoặc thiếu quyền đọc repo.")
+            }
             if (code !in 200..299) error("GitHub API trả HTTP $code")
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             val json = JSONObject(body)
@@ -49,12 +70,49 @@ object AppUpdater {
         ctx: Context,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): File {
-        val downloaded = AppDownloader.downloadApk(ctx, APK_URL, onProgress)
-        val out = File(ctx.cacheDir, "virtualspace-update.apk")
-        if (out.exists()) out.delete()
-        downloaded.copyTo(out, overwrite = true)
-        downloaded.delete()
-        return out
+        val token = getToken(ctx)
+        val url = if (token.isNotEmpty()) URL(CONTENTS_API) else URL(APK_URL)
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 60_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "VirtualSpace/1.0")
+            if (token.isNotEmpty()) {
+                setRequestProperty("Accept", "application/vnd.github.raw")
+                setRequestProperty("Authorization", "Bearer $token")
+            }
+        }
+        try {
+            val code = conn.responseCode
+            if (code == 404) {
+                error("HTTP 404 khi tải APK: Repo đang Private hoặc thiếu file $APK_PATH.")
+            }
+            if (code !in 200..299) error("Tải APK thất bại (HTTP $code)")
+            val total = conn.contentLengthLong
+            val out = File(ctx.cacheDir, "virtualspace-update.apk")
+            if (out.exists()) out.delete()
+            conn.inputStream.use { input ->
+                out.outputStream().use { output ->
+                    val buf = ByteArray(16 * 1024)
+                    var downloaded = 0L
+                    var read: Int
+                    var lastEmit = 0L
+                    while (input.read(buf).also { read = it } != -1) {
+                        output.write(buf, 0, read)
+                        downloaded += read
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmit > 80L || downloaded == total) {
+                            onProgress(downloaded, total)
+                            lastEmit = now
+                        }
+                    }
+                    onProgress(downloaded, total)
+                }
+            }
+            return out
+        } finally {
+            conn.disconnect()
+        }
     }
 
     /** Mở trình cài đặt hệ thống cho file APK vừa tải; trả về false nếu chưa được cấp quyền cài nguồn ngoài. */

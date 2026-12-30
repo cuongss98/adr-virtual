@@ -54,6 +54,26 @@ class VirtualCore : Application() {
                 f.writeText(body)
             } catch (_: Throwable) {}
         }
+        fun isIgnorableGmsPackageError(t: Throwable): Boolean {
+            var cur: Throwable? = t
+            while (cur != null) {
+                val msg = cur.message.orEmpty()
+                val isSecPkg = cur is SecurityException &&
+                    (msg.contains("Unknown calling package name", ignoreCase = true) ||
+                        msg.contains("does not belong to", ignoreCase = true))
+                if (isSecPkg) {
+                    val stack = Log.getStackTraceString(t)
+                    if (stack.contains("com.google.android.gms") ||
+                        stack.contains("measurementdynamite") ||
+                        stack.contains("firebase")
+                    ) {
+                        return true
+                    }
+                }
+                cur = if (cur.cause !== cur) cur.cause else null
+            }
+            return false
+        }
     }
 
     override fun attachBaseContext(base: Context) {
@@ -66,8 +86,28 @@ class VirtualCore : Application() {
         val slot = Regex(":p(\\d+)$").find(proc)?.groupValues?.get(1)?.toIntOrNull() ?: return
         val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            if (isIgnorableGmsPackageError(throwable)) {
+                Log.w(TAG, "[GMS-BG] Ignored non-fatal calling package error: ${throwable.message}")
+                appendLog("[GMS-BG] Ignored: ${throwable.message}")
+                return@setDefaultUncaughtExceptionHandler
+            }
             recordCrash(base, "Uncaught[${thread.name}]", throwable)
             prevHandler?.uncaughtException(thread, throwable)
+        }
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            while (true) {
+                try {
+                    android.os.Looper.loop()
+                } catch (t: Throwable) {
+                    if (isIgnorableGmsPackageError(t)) {
+                        Log.w(TAG, "[GMS-Main] Ignored non-fatal calling package error: ${t.message}")
+                        appendLog("[GMS-Main] Ignored: ${t.message}")
+                    } else {
+                        recordCrash(base, "MainLooper", t)
+                        throw t
+                    }
+                }
+            }
         }
         val inst = registry.get(slot)
         if (inst == null) {

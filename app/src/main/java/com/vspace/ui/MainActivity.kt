@@ -224,6 +224,8 @@ class MainActivity : ComponentActivity() {
             var updating by remember { mutableStateOf(false) }
             var updateProgress by remember { mutableFloatStateOf(-1f) }
             var updateInfo by remember { mutableStateOf("") }
+            var showTokenField by remember { mutableStateOf(false) }
+            var ghToken by remember { mutableStateOf(AppUpdater.getToken(this@MainActivity)) }
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
@@ -238,50 +240,70 @@ class MainActivity : ComponentActivity() {
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
-                        Button(
-                            enabled = !updating,
-                            onClick = {
-                                updating = true
-                                updateProgress = -1f
-                                updateInfo = "Đang kiểm tra bản mới trên GitHub..."
-                                io.execute {
-                                    try {
-                                        val commit = AppUpdater.fetchLatestCommit()
-                                        runOnUiThread {
-                                            updateInfo = "Đang tải ${commit.shortSha}: ${commit.message}"
-                                        }
-                                        val apk = AppUpdater.downloadUpdateApk(this@MainActivity) { done, total ->
-                                            val mbDone = done / (1024f * 1024f)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { showTokenField = !showTokenField }) { Text("Token") }
+                            Button(
+                                enabled = !updating,
+                                onClick = {
+                                    AppUpdater.saveToken(this@MainActivity, ghToken)
+                                    updating = true
+                                    updateProgress = -1f
+                                    updateInfo = "Đang kiểm tra bản mới trên GitHub..."
+                                    io.execute {
+                                        try {
+                                            val commit = AppUpdater.fetchLatestCommit(this@MainActivity)
                                             runOnUiThread {
-                                                if (total > 0) {
-                                                    updateProgress = done.toFloat() / total.toFloat()
-                                                    updateInfo = "Tải ${commit.shortSha}: %.1f / %.1f MB".format(
-                                                        mbDone, total / (1024f * 1024f)
-                                                    )
-                                                } else {
-                                                    updateProgress = -1f
-                                                    updateInfo = "Tải ${commit.shortSha}: %.1f MB".format(mbDone)
+                                                updateInfo = "Đang tải ${commit.shortSha}: ${commit.message}"
+                                            }
+                                            val apk = AppUpdater.downloadUpdateApk(this@MainActivity) { done, total ->
+                                                val mbDone = done / (1024f * 1024f)
+                                                runOnUiThread {
+                                                    if (total > 0) {
+                                                        updateProgress = done.toFloat() / total.toFloat()
+                                                        updateInfo = "Tải ${commit.shortSha}: %.1f / %.1f MB".format(
+                                                            mbDone, total / (1024f * 1024f)
+                                                        )
+                                                    } else {
+                                                        updateProgress = -1f
+                                                        updateInfo = "Tải ${commit.shortSha}: %.1f MB".format(mbDone)
+                                                    }
                                                 }
                                             }
-                                        }
-                                        runOnUiThread {
-                                            updating = false
-                                            val launched = AppUpdater.launchInstaller(this@MainActivity, apk)
-                                            updateInfo = if (launched) {
-                                                "Đã tải xong ${commit.shortSha}, mở trình cài đặt..."
-                                            } else {
-                                                "Hãy bật quyền 'Cài đặt ứng dụng không rõ nguồn gốc' rồi bấm Cập nhật lại."
+                                            runOnUiThread {
+                                                updating = false
+                                                val launched = AppUpdater.launchInstaller(this@MainActivity, apk)
+                                                updateInfo = if (launched) {
+                                                    "Đã tải xong ${commit.shortSha}, mở trình cài đặt..."
+                                                } else {
+                                                    "Hãy bật quyền 'Cài đặt ứng dụng không rõ nguồn gốc' rồi bấm Cập nhật lại."
+                                                }
                                             }
-                                        }
-                                    } catch (t: Throwable) {
-                                        runOnUiThread {
-                                            updating = false
-                                            updateInfo = "Lỗi cập nhật: ${t.message ?: t.toString()}"
+                                        } catch (t: Throwable) {
+                                            val msg = t.message ?: t.toString()
+                                            runOnUiThread {
+                                                updating = false
+                                                updateInfo = "Lỗi cập nhật: $msg"
+                                                if (msg.contains("404")) showTokenField = true
+                                            }
                                         }
                                     }
                                 }
-                            }
-                        ) { Text(if (updating) "Đang tải..." else "Cập nhật") }
+                            ) { Text(if (updating) "Đang tải..." else "Cập nhật") }
+                        }
+                    }
+                    if (showTokenField) {
+                        OutlinedTextField(
+                            value = ghToken,
+                            onValueChange = {
+                                ghToken = it
+                                AppUpdater.saveToken(this@MainActivity, it)
+                            },
+                            label = { Text("GitHub Token (nếu repo Private)") },
+                            placeholder = { Text("github_pat_...") },
+                            singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                     if (updating) {
                         if (updateProgress >= 0f) {
