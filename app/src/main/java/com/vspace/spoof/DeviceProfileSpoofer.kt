@@ -1,5 +1,6 @@
 package com.vspace.spoof
 
+import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -26,12 +27,12 @@ object DeviceProfileSpoofer {
 
     @Volatile private var profile: DeviceProfile? = null
 
-    fun apply(p: DeviceProfile) {
+    fun apply(ctx: Context, p: DeviceProfile) {
         profile = p
         HiddenApiBypass.addHiddenApiExemptions("L")
         spoofBuild(p)
-        hookSettingsProvider("android_id", p.androidId)
-        hookSettingsProvider("advertising_id", p.gaid) // GAID thực ra lấy qua GMS; xem ghi chú dưới
+        hookSettingsProvider(ctx, "android_id", p.androidId)
+        hookSettingsProvider(ctx, "advertising_id", p.gaid) // GAID thực ra lấy qua GMS
         hookTelephony(p)
     }
 
@@ -62,7 +63,7 @@ object DeviceProfileSpoofer {
     // Bọc IContentProvider bằng Proxy và trả Bundle giả cho khoá cần giả.
     private val overrides = HashMap<String, String>()
 
-    private fun hookSettingsProvider(key: String, value: String) {
+    private fun hookSettingsProvider(ctx: Context, key: String, value: String) {
         overrides[key] = value
         if (overrides.size > 1) return // đã hook
         try {
@@ -75,10 +76,8 @@ object DeviceProfileSpoofer {
             val providerF = holder.javaClass.getDeclaredField("mContentProvider")
             providerF.isAccessible = true
 
-            // Buộc holder nạp provider thật trước (gọi 1 lần đọc)
-            val app = Class.forName("android.app.ActivityThread")
-                .getMethod("currentApplication").invoke(null) as android.app.Application
-            Settings.Secure.getString(app.contentResolver, "__probe")
+            // Buộc holder nạp provider thật trước (dùng ctx truyền vào, không dùng currentApplication())
+            Settings.Secure.getString(ctx.contentResolver, "__probe")
             val real = providerF.get(holder) ?: error("provider null")
 
             val iface = Class.forName("android.content.IContentProvider")

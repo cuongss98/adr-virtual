@@ -6,9 +6,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Message
 import android.util.Log
+import android.widget.ScrollView
+import android.widget.TextView
+import com.vspace.core.VirtualCore
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.io.File
 import java.lang.reflect.InvocationHandler
@@ -19,13 +25,8 @@ import java.lang.reflect.Proxy
 /**
  * Virtual Activity Manager Service (phía client, chạy trong từng stub process).
  *
- * Kỹ thuật Stub Activity:
- *  1. Hook IActivityTaskManager.startActivity: Intent trỏ tới Activity Guest (không có trong Manifest Host)
- *     bị thay bằng Intent trỏ StubActivity$P<slot>, Intent gốc nhét vào extra EXTRA_TARGET.
- *  2. Hook ActivityThread.mH callback: khi system_server trả ClientTransaction/LaunchActivityItem,
- *     khôi phục Intent gốc và ActivityInfo của Guest để Instrumentation tạo đúng Activity Guest.
- *
- * Yêu cầu: minSdk 28 (ClientTransaction), HiddenApiBypass.
+ * Hỗ trợ cả API 28-34 (ClientTransaction.getCallbacks / mActivityCallbacks)
+ * và API 35-36 / HyperOS 3 (ClientTransaction.getTransactionItems / mTransactionItems).
  */
 object VAMS {
     private const val TAG = "VAMS"
@@ -35,14 +36,12 @@ object VAMS {
     private const val STUB_PREFIX = "com.vspace.vams.StubActivity\$P"
     private const val EXECUTE_TRANSACTION = 159 // ActivityThread.H.EXECUTE_TRANSACTION (API 28+)
 
-    /** Guest đã cài: package -> (đường dẫn apk, user) */
     data class Guest(val pkg: String, val apkPath: String, val userId: Int)
 
     private lateinit var host: Context
     private val guests = HashMap<String, Guest>()
-    @Volatile var slot = 0 // slot của process hiện tại
+    @Volatile var slot = 0
 
-    // Manifest Host phải khai báo StubActivity$P0..P9, android:process=":p0".. tương ứng
     const val SLOT_COUNT = 10
 
     fun register(g: Guest) { guests[g.pkg] = g }
@@ -58,13 +57,13 @@ object VAMS {
         hookHandler()
     }
 
-    // ---------- Host UI gọi: khởi chạy launcher activity của Guest ----------
     fun launch(guestPkg: String, userId: Int, freeSlot: Int) {
         val g = guests[guestPkg] ?: error("Guest chưa cài: $guestPkg")
         val pi = host.packageManager.getPackageArchiveInfo(g.apkPath, PackageManager.GET_ACTIVITIES)
-            ?: error("APK lỗi")
-        val launcher = resolveLauncher(g.apkPath, guestPkg) ?: pi.activities?.firstOrNull()?.name
-            ?: error("Không có Activity")
+            ?: error("APK lỗi: không đọc được danh sách Activity")
+        val launcher = resolveLauncher(g.apkPath, guestPkg)
+            ?: pi.activities?.firstOrNull()?.name
+            ?: error("Không tìm thấy Activity khởi chạy trong $guestPkg")
         val target = Intent(Intent.ACTION_MAIN).apply {
             component = ComponentName(guestPkg, launcher)
             addCategory(Intent.CATEGORY_LAUNCHER)
@@ -73,10 +72,18 @@ object VAMS {
     }
 
     private fun resolveLauncher(apk: String, pkg: String): String? {
-        // Đọc bằng PackageManager sau khi parse apk: dùng queryIntentActivities không áp dụng cho apk chưa cài,
-        // nên duyệt Activity có intent-filter LAUNCHER bằng cách dò tên phổ biến qua getPackageArchiveInfo.
+        // 1) Nếu app đang được cài trên máy thật (nhân bản), lấy đúng LAUNCHER activity từ hệ thống
+        try {
+            val sysLaunch = host.packageManager.getLaunchIntentForPackage(pkg)?.component?.className
+            if (!sysLaunch.isNullOrBlank()) return sysLaunch
+        } catch (_: Throwable) {}
+
+        // 2) Dự phòng: dò trong archive APK
         val info = host.packageManager.getPackageArchiveInfo(apk, PackageManager.GET_ACTIVITIES)
-        return info?.activities?.firstOrNull { it.exported && it.name.contains("Main", true) }?.name
+        val acts = info?.activities ?: return null
+        return acts.firstOrNull { it.exported && (it.name.contains("Main", true) || it.name.contains("Launch", true)) }?.name
+            ?: acts.firstOrNull { it.exported }?.name
+            ?: acts.firstOrNull()?.name
     }
 
     private fun wrap(target: Intent, userId: Int, s: Int): Intent =
@@ -87,22 +94,18 @@ object VAMS {
             putExtra(EXTRA_SLOT, s)
         }
 
-    // ---------- Hook 1: startActivity ----------
+    // ---------- Hook 1: IActivityTaskManager.startActivity ----------
     private fun hookActivityTaskManager() {
-        try {
-            val atmCls = Class.forName("android.app.ActivityTaskManager")
-            val singleton = atmCls.getDeclaredField("IActivityTaskManagerSingleton")
-                .apply { isAccessible = true }.get(null)
-            val sCls = Class.forName("android.util.Singleton")
-            val mInstance = sCls.getDeclaredField("mInstance").apply { isAccessible = true }
-            sCls.getMethod("get").invoke(singleton) // đảm bảo đã khởi tạo
-            val real = mInstance.get(singleton)
-            val iface = Class.forName("android.app.IActivityTaskManager")
-            val proxy = Proxy.newProxyInstance(iface.classLoader, arrayOf(iface), AtmHandler(real))
-            mInstance.set(singleton, proxy)
-        } catch (t: Throwable) {
-            Log.e(TAG, "hook ATM failed", t)
-        }
+        val atmCls = Class.forName("android.app.ActivityTaskManager")
+        val singleton = atmCls.getDeclaredField("IActivityTaskManagerSingleton")
+            .apply { isAccessible = true }.get(null)
+        val sCls = Class.forName("android.util.Singleton")
+        val mInstance = sCls.getDeclaredField("mInstance").apply { isAccessible = true }
+        sCls.getMethod("get").invoke(singleton)
+        val real = mInstance.get(singleton)
+        val iface = Class.forName("android.app.IActivityTaskManager")
+        val proxy = Proxy.newProxyInstance(iface.classLoader, arrayOf(iface), AtmHandler(real))
+        mInstance.set(singleton, proxy)
     }
 
     private class AtmHandler(val real: Any?) : InvocationHandler {
@@ -115,7 +118,6 @@ object VAMS {
                 if (orig != null && cn != null && guests.containsKey(cn.packageName)) {
                     val userId = guests[cn.packageName]!!.userId
                     a[i] = wrap(orig, userId, slot)
-                    // Với system_server, package gọi phải là package Host (tránh "Unknown package")
                     val ci = a.indexOfFirst { it is String }
                     if (ci >= 0) a[ci] = host.packageName
                 }
@@ -127,62 +129,92 @@ object VAMS {
 
     // ---------- Hook 2: ActivityThread.mH ----------
     private fun hookHandler() {
-        try {
-            val atCls = Class.forName("android.app.ActivityThread")
-            val at = atCls.getMethod("currentActivityThread").invoke(null)
-            val mH = atCls.getDeclaredField("mH").apply { isAccessible = true }.get(at) as Handler
-            val cbF = Handler::class.java.getDeclaredField("mCallback").apply { isAccessible = true }
-            val prev = cbF.get(mH) as? Handler.Callback
-            cbF.set(mH, Handler.Callback { msg ->
-                if (msg.what == EXECUTE_TRANSACTION) restoreIntent(msg)
-                prev?.handleMessage(msg) ?: false
-            })
-        } catch (t: Throwable) {
-            Log.e(TAG, "hook mH failed", t)
-        }
+        val atCls = Class.forName("android.app.ActivityThread")
+        val at = atCls.getMethod("currentActivityThread").invoke(null)
+        val mH = atCls.getDeclaredField("mH").apply { isAccessible = true }.get(at) as Handler
+        val cbF = Handler::class.java.getDeclaredField("mCallback").apply { isAccessible = true }
+        val prev = cbF.get(mH) as? Handler.Callback
+        cbF.set(mH, Handler.Callback { msg ->
+            if (msg.what == EXECUTE_TRANSACTION) restoreIntent(msg)
+            prev?.handleMessage(msg) ?: false
+        })
     }
 
+    private fun extractTransactionItems(txn: Any): List<Any?> {
+        val cls = txn.javaClass
+        // Android 15 / 16 (HyperOS 3): getTransactionItems() / mTransactionItems
+        for (methodName in listOf("getTransactionItems", "getCallbacks")) {
+            try {
+                val m = cls.getDeclaredMethod(methodName).apply { isAccessible = true }
+                val res = m.invoke(txn) as? List<*>
+                if (!res.isNullOrEmpty()) return res
+            } catch (_: Throwable) {}
+        }
+        // Fallback trực tiếp qua field
+        for (fieldName in listOf("mTransactionItems", "mActivityCallbacks")) {
+            try {
+                val f = cls.getDeclaredField(fieldName).apply { isAccessible = true }
+                val res = f.get(txn) as? List<*>
+                if (!res.isNullOrEmpty()) return res
+            } catch (_: Throwable) {}
+        }
+        return emptyList()
+    }
+
+    @Suppress("DEPRECATION")
     private fun restoreIntent(msg: Message) {
         try {
-            val txn = msg.obj
-            val items = txn.javaClass.getDeclaredMethod("getCallbacks").apply { isAccessible = true }
-                .invoke(txn) as? List<*> ?: return
+            val txn = msg.obj ?: return
+            val items = extractTransactionItems(txn)
+            if (items.isEmpty()) {
+                VirtualCore.appendLog("[VAMS] Không đọc được items trong ClientTransaction (${txn.javaClass.name})")
+                return
+            }
             for (item in items) {
                 if (item == null || !item.javaClass.name.endsWith("LaunchActivityItem")) continue
                 val cls = item.javaClass
                 val intentF = cls.getDeclaredField("mIntent").apply { isAccessible = true }
-                val stubIntent = intentF.get(item) as Intent
-                val target = stubIntent.getParcelableExtra<Intent>(EXTRA_TARGET) ?: continue
-                intentF.set(item, target)
-                // Thay ActivityInfo bằng của Guest (theme, launchMode, tên class)
-                val g = guests[target.component!!.packageName] ?: continue
+                val stubIntent = intentF.get(item) as? Intent ?: continue
+                val target = if (Build.VERSION.SDK_INT >= 33) {
+                    stubIntent.getParcelableExtra(EXTRA_TARGET, Intent::class.java)
+                } else {
+                    stubIntent.getParcelableExtra(EXTRA_TARGET)
+                } ?: continue
+
+                val g = target.component?.packageName?.let { guests[it] }
+                if (g == null) {
+                    VirtualCore.appendLog("[VAMS] Không tìm thấy guest cho ${target.component}")
+                    continue
+                }
                 val aiF = cls.getDeclaredField("mInfo").apply { isAccessible = true }
                 val stubInfo = aiF.get(item) as ActivityInfo
-                aiF.set(item, buildGuestActivityInfo(g, target.component!!.className, stubInfo))
+                val guestInfo = buildGuestActivityInfo(g, target.component!!.className, stubInfo)
+                intentF.set(item, target)
+                aiF.set(item, guestInfo)
+                VirtualCore.appendLog("[VAMS] Restored -> ${target.component?.flattenToShortString()}")
             }
         } catch (t: Throwable) {
-            Log.e(TAG, "restore intent failed", t)
+            val err = "[VAMS] restoreIntent lỗi: ${t.javaClass.simpleName}: ${t.message}"
+            Log.e(TAG, err, t)
+            VirtualCore.appendLog(err)
         }
     }
 
     private fun buildGuestActivityInfo(g: Guest, className: String, stub: ActivityInfo): ActivityInfo {
         val parsed = host.packageManager.getPackageArchiveInfo(g.apkPath, PackageManager.GET_ACTIVITIES)!!
-        val real = parsed.activities!!.first { it.name == className }
+        val real = parsed.activities!!.firstOrNull { it.name == className }
+            ?: error("Không thấy Activity $className trong ${g.apkPath}")
         real.applicationInfo.apply {
             sourceDir = g.apkPath
             publicSourceDir = g.apkPath
-            uid = stub.applicationInfo.uid // uid thật của Host (kernel quyết định)
+            uid = stub.applicationInfo.uid
+            nativeLibraryDir = File(g.apkPath).parent + "/lib"
+            dataDir = "${host.applicationInfo.dataDir}/virtual/user_${g.userId}/${g.pkg}"
         }
         real.processName = stub.processName
-        real.applicationInfo.nativeLibraryDir = File(g.apkPath).parent + "/lib"
-        real.applicationInfo.dataDir = "${host.applicationInfo.dataDir}/virtual/user_${g.userId}/${g.pkg}"
         return real
     }
 
-    /**
-     * Instrumentation hook để nạp class Guest bằng ClassLoader riêng.
-     * Gọi sau install(): thay mInstrumentation bằng GuestInstrumentation.
-     */
     fun hookInstrumentation() {
         val atCls = Class.forName("android.app.ActivityThread")
         val at = atCls.getMethod("currentActivityThread").invoke(null)
@@ -192,13 +224,45 @@ object VAMS {
 
     private class GuestInstrumentation(val base: android.app.Instrumentation) : android.app.Instrumentation() {
         override fun newActivity(cl: ClassLoader, className: String, intent: Intent): Activity {
-            // LoadedApk của Guest (tạo từ ApplicationInfo.sourceDir đã đổi) đã có ClassLoader đúng;
-            // chỉ log để theo dõi và uỷ quyền.
             Log.d(TAG, "newActivity $className loader=${cl.javaClass.simpleName}")
             return base.newActivity(cl, className, intent)
         }
     }
 }
 
-/** Stub Activity mẫu: khai báo thêm P1..P9 y hệt, mỗi lớp 1 process trong Manifest. */
-open class StubActivityBase : Activity()
+/**
+ * Nếu màn hình này hiện ra tức là LaunchActivityItem chưa được chuyển sang Guest Activity.
+ * Hiển thị log chẩn đoán ngay trên màn hình thay vì màn hình đen!
+ */
+open class StubActivityBase : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val target = if (Build.VERSION.SDK_INT >= 33) {
+            intent?.getParcelableExtra(VAMS.EXTRA_TARGET, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent?.getParcelableExtra(VAMS.EXTRA_TARGET)
+        }
+        val text = buildString {
+            appendLine("VirtualSpace — Chưa chuyển được sang app khách")
+            appendLine("Android API: ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE})")
+            appendLine("Process: ${android.app.Application.getProcessName()}")
+            appendLine("Target Intent: ${target?.component?.flattenToShortString() ?: "null"}")
+            appendLine()
+            appendLine("--- Log khởi tạo ---")
+            appendLine(VirtualCore.lastInitLog.ifEmpty { "(trống)" })
+        }
+        val tv = TextView(this).apply {
+            this.text = text
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(24, 24, 32))
+            textSize = 13f
+            setPadding(40, 120, 40, 40)
+            setTextIsSelectable(true)
+        }
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(Color.rgb(24, 24, 32))
+            addView(tv)
+        })
+    }
+}
