@@ -53,13 +53,7 @@ object VPackageManager {
 
     private fun fix(pi: PackageInfo, g: VAMS.Guest) {
         val ai = pi.applicationInfo ?: return
-        ai.sourceDir = g.apkPath; ai.publicSourceDir = g.apkPath
-        val splits = com.vspace.core.GuestInstaller.splitPathsFor(g.apkPath)
-        ai.splitSourceDirs = splits
-        ai.splitPublicSourceDirs = splits
-        ai.nativeLibraryDir = File(g.apkPath).parent + "/lib"
-        ai.dataDir = "${host.applicationInfo.dataDir}/virtual/user_${g.userId}/${g.pkg}"
-        ai.uid = Process.myUid()
+        VAMS.applyGuestAppInfo(ai, g, host.applicationInfo)
         ai.processName = ai.processName ?: g.pkg
         // GET_SIGNING_CERTIFICATES từ archive: signingInfo có sẵn (API 28+). Gán lại signatures cũ cho app đọc cách cũ.
         pi.signatures = pi.signingInfo?.apkContentsSigners

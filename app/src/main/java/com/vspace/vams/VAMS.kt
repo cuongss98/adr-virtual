@@ -213,6 +213,39 @@ object VAMS {
         }
     }
 
+    fun applyGuestAppInfo(ai: android.content.pm.ApplicationInfo, g: Guest, stubApp: android.content.pm.ApplicationInfo?) {
+        ai.sourceDir = g.apkPath
+        ai.publicSourceDir = g.apkPath
+        val splits = com.vspace.core.GuestInstaller.splitPathsFor(g.apkPath)
+        if (!splits.isNullOrEmpty()) {
+            ai.splitSourceDirs = splits
+            ai.splitPublicSourceDirs = splits
+            ai.splitNames = splits.map { File(it).nameWithoutExtension.removePrefix("split_") }.toTypedArray()
+        } else {
+            ai.splitSourceDirs = null
+            ai.splitPublicSourceDirs = null
+            ai.splitNames = null
+        }
+        ai.uid = stubApp?.uid ?: android.os.Process.myUid()
+        ai.nativeLibraryDir = File(g.apkPath).parent + "/lib"
+        ai.dataDir = "${host.applicationInfo.dataDir}/virtual/user_${g.userId}/${g.pkg}"
+        File(ai.dataDir).mkdirs()
+        if (Build.VERSION.SDK_INT >= 24) {
+            ai.deviceProtectedDataDir = "${ai.dataDir}/de"
+            File(ai.deviceProtectedDataDir).mkdirs()
+        }
+        // Copy primaryCpuAbi / secondaryCpuAbi nếu null để LoadedApk / ART không lỗi ABI
+        if (stubApp != null) {
+            try {
+                val aiCls = android.content.pm.ApplicationInfo::class.java
+                for (fieldName in listOf("primaryCpuAbi", "secondaryCpuAbi")) {
+                    val f = aiCls.getDeclaredField(fieldName).apply { isAccessible = true }
+                    if (f.get(ai) == null) f.set(ai, f.get(stubApp))
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
     private fun buildGuestActivityInfo(g: Guest, className: String, stub: ActivityInfo): ActivityInfo {
         val parsed = host.packageManager.getPackageArchiveInfo(g.apkPath, PackageManager.GET_ACTIVITIES)!!
         val acts = parsed.activities ?: error("APK không có danh sách Activity: ${g.apkPath}")
@@ -220,16 +253,7 @@ object VAMS {
             ?: acts.firstOrNull { it.exported }
             ?: acts.firstOrNull()
             ?: error("Không thấy Activity $className trong ${g.apkPath}")
-        real.applicationInfo.apply {
-            sourceDir = g.apkPath
-            publicSourceDir = g.apkPath
-            val splits = com.vspace.core.GuestInstaller.splitPathsFor(g.apkPath)
-            splitSourceDirs = splits
-            splitPublicSourceDirs = splits
-            uid = stub.applicationInfo.uid
-            nativeLibraryDir = File(g.apkPath).parent + "/lib"
-            dataDir = "${host.applicationInfo.dataDir}/virtual/user_${g.userId}/${g.pkg}"
-        }
+        applyGuestAppInfo(real.applicationInfo, g, stub.applicationInfo)
         real.processName = stub.processName
         return real
     }
