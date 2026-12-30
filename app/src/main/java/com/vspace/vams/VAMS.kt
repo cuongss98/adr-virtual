@@ -254,8 +254,13 @@ object VAMS {
         }
     }
 
+    private val initializedGuests = HashSet<String>()
+
     private fun buildGuestActivityInfo(g: Guest, className: String, stub: ActivityInfo): ActivityInfo {
-        val parsed = host.packageManager.getPackageArchiveInfo(g.apkPath, PackageManager.GET_ACTIVITIES)!!
+        val parsed = host.packageManager.getPackageArchiveInfo(
+            g.apkPath,
+            PackageManager.GET_ACTIVITIES or PackageManager.GET_META_DATA
+        )!!
         val acts = parsed.activities ?: error("APK không có danh sách Activity: ${g.apkPath}")
         val real = acts.firstOrNull { it.name == className }
             ?: acts.firstOrNull { it.exported }
@@ -264,6 +269,58 @@ object VAMS {
         applyGuestAppInfo(real.applicationInfo, g, stub.applicationInfo)
         real.processName = stub.processName
         return real
+    }
+
+    private fun ensureGuestInitialized(app: android.app.Application?, pkg: String?) {
+        if (app == null || pkg == null || app.javaClass.name == "com.vspace.core.VirtualCore") return
+        val g = guests[pkg] ?: return
+        if (!initializedGuests.add(g.pkg)) return
+
+        try {
+            val atCls = Class.forName("android.app.ActivityThread")
+            val at = atCls.getMethod("currentActivityThread").invoke(null)
+            atCls.getDeclaredField("mInitialApplication").apply { isAccessible = true }.set(at, app)
+        } catch (t: Throwable) {
+            Log.w(TAG, "set mInitialApplication failed: ${t.javaClass.simpleName}: ${t.message}")
+        }
+
+        val pi = try {
+            host.packageManager.getPackageArchiveInfo(
+                g.apkPath,
+                PackageManager.GET_PROVIDERS or PackageManager.GET_META_DATA
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "parse guest providers failed: ${t.javaClass.simpleName}: ${t.message}")
+            null
+        }
+        val mainProc = pi?.applicationInfo?.processName
+        val providers = pi?.providers
+            ?.filter { p ->
+                p.enabled && (p.processName == null || p.processName == g.pkg || p.processName == mainProc)
+            }
+            ?.sortedByDescending { it.initOrder }
+            ?: emptyList()
+
+        val curProc = android.app.Application.getProcessName()
+        var ok = 0
+        for (p in providers) {
+            try {
+                if (p.applicationInfo != null) {
+                    applyGuestAppInfo(p.applicationInfo, g, host.applicationInfo)
+                } else {
+                    p.applicationInfo = app.applicationInfo
+                }
+                p.processName = curProc
+                val cls = app.classLoader.loadClass(p.name)
+                val provider = cls.getDeclaredConstructor().apply { isAccessible = true }
+                    .newInstance() as android.content.ContentProvider
+                provider.attachInfo(app, p)
+                ok++
+            } catch (t: Throwable) {
+                Log.w(TAG, "provider ${p.name} failed: ${t.javaClass.simpleName}: ${t.message}")
+            }
+        }
+        VirtualCore.appendLog("[VAMS] GuestApp=${app.javaClass.name} providers=$ok/${providers.size}")
     }
 
     fun hookInstrumentation() {
@@ -287,7 +344,13 @@ object VAMS {
         override fun callApplicationOnCreate(app: android.app.Application) {
             VBinderFixer.fixContext(app, host.packageName)
             VBinderFixer.fixMtkResources(app.resources, host.packageName)
-            base.callApplicationOnCreate(app)
+            ensureGuestInitialized(app, app.packageName)
+            try {
+                base.callApplicationOnCreate(app)
+            } catch (t: Throwable) {
+                VirtualCore.recordCrash(host, "callApplicationOnCreate(${app.javaClass.name})", t)
+                throw t
+            }
         }
 
         override fun callActivityOnCreate(activity: Activity, icicle: Bundle?) {
@@ -295,6 +358,7 @@ object VAMS {
             VBinderFixer.fixContext(activity.application, host.packageName)
             VBinderFixer.fixMtkResources(activity.resources, host.packageName)
             VBinderFixer.fixMtkResources(activity.application?.resources, host.packageName)
+            ensureGuestInitialized(activity.application, activity.packageName)
             base.callActivityOnCreate(activity, icicle)
         }
 
@@ -307,6 +371,7 @@ object VAMS {
             VBinderFixer.fixContext(activity.application, host.packageName)
             VBinderFixer.fixMtkResources(activity.resources, host.packageName)
             VBinderFixer.fixMtkResources(activity.application?.resources, host.packageName)
+            ensureGuestInitialized(activity.application, activity.packageName)
             base.callActivityOnCreate(activity, icicle, persistentState)
         }
 
