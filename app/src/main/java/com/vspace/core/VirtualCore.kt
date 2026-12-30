@@ -41,7 +41,7 @@ class VirtualCore : Application() {
                     root = root.cause!!
                 }
                 val body = buildString {
-                    appendLine("=== CRASH: $tag (${android.app.Application.getProcessName()}) ===")
+                    appendLine("=== CRASH: $tag (${android.app.Application.getProcessName()} / slot p${com.vspace.vams.VAMS.slot}) ===")
                     if (root !== t) {
                         appendLine("=== ROOT CAUSE ===")
                         appendLine(Log.getStackTraceString(root))

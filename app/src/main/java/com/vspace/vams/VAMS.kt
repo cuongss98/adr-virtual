@@ -255,6 +255,9 @@ object VAMS {
     }
 
     private val initializedGuests = HashSet<String>()
+    private val appOnCreateDone = HashSet<String>()
+    @Volatile var activeGuestPkg: String? = null
+        private set
 
     private fun buildGuestActivityInfo(g: Guest, className: String, stub: ActivityInfo): ActivityInfo {
         val parsed = host.packageManager.getPackageArchiveInfo(
@@ -275,13 +278,18 @@ object VAMS {
         if (app == null || pkg == null || app.javaClass.name == "com.vspace.core.VirtualCore") return
         val g = guests[pkg] ?: return
         if (!initializedGuests.add(g.pkg)) return
+        activeGuestPkg = g.pkg
 
         try {
             val atCls = Class.forName("android.app.ActivityThread")
             val at = atCls.getMethod("currentActivityThread").invoke(null)
             atCls.getDeclaredField("mInitialApplication").apply { isAccessible = true }.set(at, app)
+            val boundApp = atCls.getDeclaredField("mBoundApplication").apply { isAccessible = true }.get(at)
+            if (boundApp != null) {
+                boundApp.javaClass.getDeclaredField("processName").apply { isAccessible = true }.set(boundApp, g.pkg)
+            }
         } catch (t: Throwable) {
-            Log.w(TAG, "set mInitialApplication failed: ${t.javaClass.simpleName}: ${t.message}")
+            Log.w(TAG, "set mInitialApplication/processName failed: ${t.javaClass.simpleName}: ${t.message}")
         }
 
         val pi = try {
@@ -341,15 +349,33 @@ object VAMS {
             }
         }
 
-        override fun callApplicationOnCreate(app: android.app.Application) {
-            VBinderFixer.fixContext(app, host.packageName)
-            VBinderFixer.fixMtkResources(app.resources, host.packageName)
-            ensureGuestInitialized(app, app.packageName)
+        private fun ensureApplicationOnCreate(
+            app: android.app.Application?,
+            fromActivity: Boolean
+        ) {
+            if (app == null || app.javaClass.name == "com.vspace.core.VirtualCore") return
+            val pkg = app.packageName ?: return
+            ensureGuestInitialized(app, pkg)
+            if (!appOnCreateDone.add(pkg)) return
+            VirtualCore.appendLog(
+                "[VAMS] callAppOnCreate(${app.javaClass.name}) from=${if (fromActivity) "activity" else "system"} proc=${android.app.Application.getProcessName()}"
+            )
             try {
                 base.callApplicationOnCreate(app)
+                VirtualCore.appendLog("[VAMS] appOnCreate OK")
             } catch (t: Throwable) {
                 VirtualCore.recordCrash(host, "callApplicationOnCreate(${app.javaClass.name})", t)
                 throw t
+            }
+        }
+
+        override fun callApplicationOnCreate(app: android.app.Application) {
+            VBinderFixer.fixContext(app, host.packageName)
+            VBinderFixer.fixMtkResources(app.resources, host.packageName)
+            if (app.javaClass.name == "com.vspace.core.VirtualCore") {
+                base.callApplicationOnCreate(app)
+            } else {
+                ensureApplicationOnCreate(app, fromActivity = false)
             }
         }
 
@@ -358,7 +384,7 @@ object VAMS {
             VBinderFixer.fixContext(activity.application, host.packageName)
             VBinderFixer.fixMtkResources(activity.resources, host.packageName)
             VBinderFixer.fixMtkResources(activity.application?.resources, host.packageName)
-            ensureGuestInitialized(activity.application, activity.packageName)
+            ensureApplicationOnCreate(activity.application, fromActivity = true)
             base.callActivityOnCreate(activity, icicle)
         }
 
@@ -371,7 +397,7 @@ object VAMS {
             VBinderFixer.fixContext(activity.application, host.packageName)
             VBinderFixer.fixMtkResources(activity.resources, host.packageName)
             VBinderFixer.fixMtkResources(activity.application?.resources, host.packageName)
-            ensureGuestInitialized(activity.application, activity.packageName)
+            ensureApplicationOnCreate(activity.application, fromActivity = true)
             base.callActivityOnCreate(activity, icicle, persistentState)
         }
 

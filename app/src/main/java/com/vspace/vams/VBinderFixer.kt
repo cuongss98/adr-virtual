@@ -258,6 +258,17 @@ object VBinderFixer {
                 if (result != null && (m.name == "getContentProvider" || m.name == "getContentProviderExternal")) {
                     wrapContentProviderHolder(result, hostPkg)
                 }
+                if (m.name == "getRunningAppProcesses" && result is List<*>) {
+                    val guestPkg = VAMS.activeGuestPkg
+                    if (guestPkg != null) {
+                        val myPid = android.os.Process.myPid()
+                        for (proc in result) {
+                            if (proc is android.app.ActivityManager.RunningAppProcessInfo && proc.pid == myPid) {
+                                proc.processName = guestPkg
+                            }
+                        }
+                    }
+                }
                 result
             } catch (e: InvocationTargetException) {
                 throw e.targetException
