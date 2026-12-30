@@ -36,8 +36,17 @@ class VirtualCore : Application() {
             try {
                 val f = crashFile(ctx)
                 f.parentFile?.mkdirs()
+                var root: Throwable = t
+                while (root.cause != null && root.cause !== root) {
+                    root = root.cause!!
+                }
                 val body = buildString {
                     appendLine("=== CRASH: $tag (${android.app.Application.getProcessName()}) ===")
+                    if (root !== t) {
+                        appendLine("=== ROOT CAUSE ===")
+                        appendLine(Log.getStackTraceString(root))
+                    }
+                    appendLine("=== FULL STACK ===")
                     appendLine(Log.getStackTraceString(t))
                     appendLine("--- Init log ---")
                     appendLine(lastInitLog)
@@ -71,6 +80,7 @@ class VirtualCore : Application() {
         runStep("VAMS.install") { VAMS.install(base, slot) }
         runStep("VAMS.hookInstrumentation") { VAMS.hookInstrumentation() }
         runStep("VPackageManager.install") { VPackageManager.install(base) }
+        runStep("VBinderFixer") { com.vspace.vams.VBinderFixer.hookSystemServices(packageName) }
 
         // 2) WebView cô lập (phải trước khi tạo WebView đầu tiên)
         runStep("WebView.suffix") {

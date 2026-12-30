@@ -133,6 +133,14 @@ object VAMS {
                     if (ci >= 0) a[ci] = host.packageName
                 }
             }
+            for (idx in a.indices) {
+                val v = a[idx]
+                if (v is String && guests.containsKey(v)) {
+                    a[idx] = host.packageName
+                } else if (v != null && v.javaClass.name == "android.content.AttributionSource") {
+                    VBinderFixer.fixAttributionSource(v, host.packageName)
+                }
+            }
             try { return m.invoke(real, *a) }
             catch (e: InvocationTargetException) { throw e.targetException }
         }
@@ -274,6 +282,27 @@ object VAMS {
                 VirtualCore.recordCrash(host, "newActivity($className)", t)
                 throw t
             }
+        }
+
+        override fun callApplicationOnCreate(app: android.app.Application) {
+            VBinderFixer.fixContext(app, host.packageName)
+            base.callApplicationOnCreate(app)
+        }
+
+        override fun callActivityOnCreate(activity: Activity, icicle: Bundle?) {
+            VBinderFixer.fixContext(activity, host.packageName)
+            VBinderFixer.fixContext(activity.application, host.packageName)
+            base.callActivityOnCreate(activity, icicle)
+        }
+
+        override fun callActivityOnCreate(
+            activity: Activity,
+            icicle: Bundle?,
+            persistentState: android.os.PersistableBundle?
+        ) {
+            VBinderFixer.fixContext(activity, host.packageName)
+            VBinderFixer.fixContext(activity.application, host.packageName)
+            base.callActivityOnCreate(activity, icicle, persistentState)
         }
 
         override fun onException(obj: Any?, e: Throwable): Boolean {
