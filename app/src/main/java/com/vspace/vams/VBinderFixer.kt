@@ -306,7 +306,12 @@ object VBinderFixer {
                             else -> v.javaClass.simpleName
                         }
                         summary.add("${f.name}:${f.type.simpleName}=$valDesc")
-                        if (isBool && isMtkDisableBool(f.name)) {
+                        if (clsName == "com.mediatek.res.AsyncDrawableCache" &&
+                            f.name == "sFeatureConfig" && f.type == String::class.java
+                        ) {
+                            f.set(null, "0")
+                            logMtkOnce("[MTK] set AsyncDrawableCache.sFeatureConfig = \"0\"")
+                        } else if (isBool && isMtkDisableBool(f.name)) {
                             f.set(null, false)
                         } else if (f.type == String::class.java && v == null) {
                             f.set(null, hostPkg)
@@ -387,6 +392,7 @@ object VBinderFixer {
                         val match = f.type.name.startsWith("com.mediatek.") ||
                             f.name.contains("ResOpt", ignoreCase = true) ||
                             f.name.contains("Mtk", ignoreCase = true) ||
+                            (cur != null && cur.javaClass.name.contains("ResOpt", ignoreCase = true)) ||
                             (f.name.contains("Ext", ignoreCase = true) && cur != null && cur.javaClass.name.startsWith("com.mediatek."))
                         if (!match) continue
 
