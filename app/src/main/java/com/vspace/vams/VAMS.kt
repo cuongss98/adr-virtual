@@ -286,12 +286,15 @@ object VAMS {
 
         override fun callApplicationOnCreate(app: android.app.Application) {
             VBinderFixer.fixContext(app, host.packageName)
+            VBinderFixer.fixMtkResources(app.resources, host.packageName)
             base.callApplicationOnCreate(app)
         }
 
         override fun callActivityOnCreate(activity: Activity, icicle: Bundle?) {
             VBinderFixer.fixContext(activity, host.packageName)
             VBinderFixer.fixContext(activity.application, host.packageName)
+            VBinderFixer.fixMtkResources(activity.resources, host.packageName)
+            VBinderFixer.fixMtkResources(activity.application?.resources, host.packageName)
             base.callActivityOnCreate(activity, icicle)
         }
 
@@ -302,6 +305,8 @@ object VAMS {
         ) {
             VBinderFixer.fixContext(activity, host.packageName)
             VBinderFixer.fixContext(activity.application, host.packageName)
+            VBinderFixer.fixMtkResources(activity.resources, host.packageName)
+            VBinderFixer.fixMtkResources(activity.application?.resources, host.packageName)
             base.callActivityOnCreate(activity, icicle, persistentState)
         }
 

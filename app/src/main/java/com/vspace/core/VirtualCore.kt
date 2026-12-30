@@ -83,6 +83,7 @@ class VirtualCore : Application() {
         runStep("VBinderFixer") {
             com.vspace.vams.VBinderFixer.hookSystemServices(packageName)
             com.vspace.vams.VBinderFixer.hookSettingsProviders(base, packageName)
+            com.vspace.vams.VBinderFixer.fixMtkResources(base.resources, packageName)
         }
 
         // 2) WebView cô lập (phải trước khi tạo WebView đầu tiên)
