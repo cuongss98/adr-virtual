@@ -1,7 +1,6 @@
 ﻿package com.vspace.vams
 
 import android.app.Activity
-import android.app.Application
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -11,21 +10,22 @@ import android.os.Handler
 import android.os.Message
 import android.util.Log
 import org.lsposed.hiddenapibypass.HiddenApiBypass
+import java.io.File
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 
 /**
- * Virtual Activity Manager Service (phÃ­a client, cháº¡y trong tá»«ng stub process).
+ * Virtual Activity Manager Service (phía client, chạy trong từng stub process).
  *
- * Ká»¹ thuáº­t Stub Activity:
- *  1. Hook IActivityTaskManager.startActivity: Intent trá» tá»›i Activity Guest (khÃ´ng cÃ³ trong Manifest Host)
- *     bá»‹ thay báº±ng Intent trá» StubActivity$P<slot>, Intent gá»‘c nhÃ©t vÃ o extra EXTRA_TARGET.
- *  2. Hook ActivityThread.mH callback: khi system_server tráº£ ClientTransaction/LaunchActivityItem,
- *     khÃ´i phá»¥c Intent gá»‘c vÃ  ActivityInfo cá»§a Guest Ä‘á»ƒ Instrumentation táº¡o Ä‘Ãºng Activity Guest.
+ * Kỹ thuật Stub Activity:
+ *  1. Hook IActivityTaskManager.startActivity: Intent trỏ tới Activity Guest (không có trong Manifest Host)
+ *     bị thay bằng Intent trỏ StubActivity$P<slot>, Intent gốc nhét vào extra EXTRA_TARGET.
+ *  2. Hook ActivityThread.mH callback: khi system_server trả ClientTransaction/LaunchActivityItem,
+ *     khôi phục Intent gốc và ActivityInfo của Guest để Instrumentation tạo đúng Activity Guest.
  *
- * YÃªu cáº§u: minSdk 28 (ClientTransaction), HiddenApiBypass.
+ * Yêu cầu: minSdk 28 (ClientTransaction), HiddenApiBypass.
  */
 object VAMS {
     private const val TAG = "VAMS"
@@ -35,14 +35,14 @@ object VAMS {
     private const val STUB_PREFIX = "com.vspace.vams.StubActivity\$P"
     private const val EXECUTE_TRANSACTION = 159 // ActivityThread.H.EXECUTE_TRANSACTION (API 28+)
 
-    /** Guest Ä‘Ã£ cÃ i: package -> (Ä‘Æ°á»ng dáº«n apk, user) */
+    /** Guest đã cài: package -> (đường dẫn apk, user) */
     data class Guest(val pkg: String, val apkPath: String, val userId: Int)
 
     private lateinit var host: Context
     private val guests = HashMap<String, Guest>()
-    @Volatile var slot = 0 // slot cá»§a process hiá»‡n táº¡i
+    @Volatile var slot = 0 // slot của process hiện tại
 
-    // Manifest Host pháº£i khai bÃ¡o StubActivity$P0..P9, android:process=":p0".. tÆ°Æ¡ng á»©ng
+    // Manifest Host phải khai báo StubActivity$P0..P9, android:process=":p0".. tương ứng
     const val SLOT_COUNT = 10
 
     fun register(g: Guest) { guests[g.pkg] = g }
@@ -58,13 +58,13 @@ object VAMS {
         hookHandler()
     }
 
-    // ---------- Host UI gá»i: khá»Ÿi cháº¡y launcher activity cá»§a Guest ----------
+    // ---------- Host UI gọi: khởi chạy launcher activity của Guest ----------
     fun launch(guestPkg: String, userId: Int, freeSlot: Int) {
-        val g = guests[guestPkg] ?: error("Guest chÆ°a cÃ i: $guestPkg")
+        val g = guests[guestPkg] ?: error("Guest chưa cài: $guestPkg")
         val pi = host.packageManager.getPackageArchiveInfo(g.apkPath, PackageManager.GET_ACTIVITIES)
-            ?: error("APK lá»—i")
+            ?: error("APK lỗi")
         val launcher = resolveLauncher(g.apkPath, guestPkg) ?: pi.activities?.firstOrNull()?.name
-            ?: error("KhÃ´ng cÃ³ Activity")
+            ?: error("Không có Activity")
         val target = Intent(Intent.ACTION_MAIN).apply {
             component = ComponentName(guestPkg, launcher)
             addCategory(Intent.CATEGORY_LAUNCHER)
@@ -73,8 +73,8 @@ object VAMS {
     }
 
     private fun resolveLauncher(apk: String, pkg: String): String? {
-        // Äá»c báº±ng PackageManager sau khi parse apk: dÃ¹ng queryIntentActivities khÃ´ng Ã¡p dá»¥ng cho apk chÆ°a cÃ i,
-        // nÃªn duyá»‡t Activity cÃ³ intent-filter LAUNCHER báº±ng cÃ¡ch dÃ² tÃªn phá»• biáº¿n qua getPackageArchiveInfo.
+        // Đọc bằng PackageManager sau khi parse apk: dùng queryIntentActivities không áp dụng cho apk chưa cài,
+        // nên duyệt Activity có intent-filter LAUNCHER bằng cách dò tên phổ biến qua getPackageArchiveInfo.
         val info = host.packageManager.getPackageArchiveInfo(apk, PackageManager.GET_ACTIVITIES)
         return info?.activities?.firstOrNull { it.exported && it.name.contains("Main", true) }?.name
     }
@@ -95,7 +95,7 @@ object VAMS {
                 .apply { isAccessible = true }.get(null)
             val sCls = Class.forName("android.util.Singleton")
             val mInstance = sCls.getDeclaredField("mInstance").apply { isAccessible = true }
-            sCls.getMethod("get").invoke(singleton) // Ä‘áº£m báº£o Ä‘Ã£ khá»Ÿi táº¡o
+            sCls.getMethod("get").invoke(singleton) // đảm bảo đã khởi tạo
             val real = mInstance.get(singleton)
             val iface = Class.forName("android.app.IActivityTaskManager")
             val proxy = Proxy.newProxyInstance(iface.classLoader, arrayOf(iface), AtmHandler(real))
@@ -115,7 +115,7 @@ object VAMS {
                 if (orig != null && cn != null && guests.containsKey(cn.packageName)) {
                     val userId = guests[cn.packageName]!!.userId
                     a[i] = wrap(orig, userId, slot)
-                    // Vá»›i system_server, package gá»i pháº£i lÃ  package Host (trÃ¡nh "Unknown package")
+                    // Với system_server, package gọi phải là package Host (tránh "Unknown package")
                     val ci = a.indexOfFirst { it is String }
                     if (ci >= 0) a[ci] = host.packageName
                 }
@@ -154,7 +154,7 @@ object VAMS {
                 val stubIntent = intentF.get(item) as Intent
                 val target = stubIntent.getParcelableExtra<Intent>(EXTRA_TARGET) ?: continue
                 intentF.set(item, target)
-                // Thay ActivityInfo báº±ng cá»§a Guest (theme, launchMode, tÃªn class)
+                // Thay ActivityInfo bằng của Guest (theme, launchMode, tên class)
                 val g = guests[target.component!!.packageName] ?: continue
                 val aiF = cls.getDeclaredField("mInfo").apply { isAccessible = true }
                 val stubInfo = aiF.get(item) as ActivityInfo
@@ -171,17 +171,17 @@ object VAMS {
         real.applicationInfo.apply {
             sourceDir = g.apkPath
             publicSourceDir = g.apkPath
-            uid = stub.applicationInfo.uid // uid tháº­t cá»§a Host (kernel quyáº¿t Ä‘á»‹nh)
+            uid = stub.applicationInfo.uid // uid thật của Host (kernel quyết định)
         }
         real.processName = stub.processName
-        real.applicationInfo.nativeLibraryDir = java.io.File(g.apkPath).parent + "/lib"
+        real.applicationInfo.nativeLibraryDir = File(g.apkPath).parent + "/lib"
         real.applicationInfo.dataDir = "${host.applicationInfo.dataDir}/virtual/user_${g.userId}/${g.pkg}"
         return real
     }
 
     /**
-     * Instrumentation hook Ä‘á»ƒ náº¡p class Guest báº±ng ClassLoader riÃªng (DexClassLoader cá»§a apk Guest).
-     * Gá»i sau install(): thay mInstrumentation báº±ng GuestInstrumentation.
+     * Instrumentation hook để nạp class Guest bằng ClassLoader riêng.
+     * Gọi sau install(): thay mInstrumentation bằng GuestInstrumentation.
      */
     fun hookInstrumentation() {
         val atCls = Class.forName("android.app.ActivityThread")
@@ -192,14 +192,13 @@ object VAMS {
 
     private class GuestInstrumentation(val base: android.app.Instrumentation) : android.app.Instrumentation() {
         override fun newActivity(cl: ClassLoader, className: String, intent: Intent): Activity {
-            // LoadedApk cá»§a Guest (táº¡o tá»« ApplicationInfo.sourceDir Ä‘Ã£ Ä‘á»•i) Ä‘Ã£ cÃ³ ClassLoader Ä‘Ãºng;
-            // chá»‰ log Ä‘á»ƒ theo dÃµi vÃ  uá»· quyá»n.
+            // LoadedApk của Guest (tạo từ ApplicationInfo.sourceDir đã đổi) đã có ClassLoader đúng;
+            // chỉ log để theo dõi và uỷ quyền.
             Log.d(TAG, "newActivity $className loader=${cl.javaClass.simpleName}")
             return base.newActivity(cl, className, intent)
         }
     }
 }
 
-/** Stub Activity máº«u: khai bÃ¡o thÃªm P1..P9 y há»‡t, má»—i lá»›p 1 process trong Manifest. */
+/** Stub Activity mẫu: khai báo thêm P1..P9 y hệt, mỗi lớp 1 process trong Manifest. */
 open class StubActivityBase : Activity()
-

@@ -47,4 +47,8 @@ class InstanceRegistry(ctx: Context) {
         }
         return inst
     }
+
+    fun remove(slot: Int) {
+        File(dir, "p$slot.properties").delete()
+    }
 }

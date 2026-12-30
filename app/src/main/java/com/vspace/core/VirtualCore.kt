@@ -1,4 +1,4 @@
-﻿package com.vspace.core
+package com.vspace.core
 
 import android.app.Application
 import android.content.Context
@@ -11,9 +11,9 @@ import com.vspace.spoof.DeviceProfileSpoofer
 import com.vspace.vams.VAMS
 
 /**
- * Application cá»§a Host. Cháº¡y á»Ÿ má»i process:
- *  - process chÃ­nh: chá»‰ khá»Ÿi táº¡o registry/VAMS (phÃ­a UI)
- *  - process :pN: náº¡p instance cá»§a slot N, cÃ i toÃ n bá»™ hook TRÆ¯á»šC khi code Guest cháº¡y.
+ * Application của Host. Chạy ở mọi process:
+ *  - process chính: chỉ khởi tạo registry/VAMS (phía UI)
+ *  - process :pN: nạp instance của slot N, cài toàn bộ hook TRƯỚC khi code Guest chạy.
  */
 class VirtualCore : Application() {
     companion object {
@@ -32,7 +32,7 @@ class VirtualCore : Application() {
         val inst = registry.get(slot) ?: return
 
         try {
-            // 1) WebView cÃ´ láº­p (pháº£i trÆ°á»›c khi táº¡o WebView Ä‘áº§u tiÃªn)
+            // 1) WebView cô lập (phải trước khi tạo WebView đầu tiên)
             if (Build.VERSION.SDK_INT >= 28) WebView.setDataDirectorySuffix("vs_${inst.userId}_${inst.pkg}")
             // 2) IO redirect
             check(IORedirect.install(packageName, inst.pkg, inst.userId)) { "IORedirect failed" }
